@@ -8,6 +8,13 @@ fi
 
 umask 077
 mkdir -p /run/wireguard
+# Docker Desktop does not expose /dev/net/tun by default. Compose grants the
+# device cgroup rule and MKNOD, so create the node when the kernel supports it.
+if [[ ! -c /dev/net/tun ]]; then
+    mkdir -p /dev/net
+    mknod /dev/net/tun c 10 200
+    chmod 600 /dev/net/tun
+fi
 # Docker keeps its own DNS. The tunnel carries only the configured AllowedIPs.
 # Keep the original config read-only; never print its private keys.
 sed '/^[[:space:]]*DNS[[:space:]]*=/d' /config/client.conf > /run/wireguard/wg0.conf

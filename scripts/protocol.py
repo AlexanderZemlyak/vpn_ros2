@@ -6,6 +6,11 @@ import re
 TEXT_TOPIC = "/wg_test/text"
 IMAGE_TOPIC = "/wg_test/image"
 ACK_TOPIC = "/wg_test/ack"
+VIDEO_RAW_TOPIC = "/wg_test/video/frame"
+VIDEO_COMPRESSED_TOPIC = "/wg_test/video/compressed"
+VIDEO_CONTROL_TOPIC = "/wg_test/video/control"
+VIDEO_STATS_TOPIC = "/wg_test/video/stats"
+DETECTIONS_TOPIC = "/wg_test/detections"
 
 
 def digest(data: bytes) -> str:

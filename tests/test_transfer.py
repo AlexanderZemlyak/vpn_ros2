@@ -14,8 +14,12 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from configure_dds import check_route, interface_ipv4, make_config
+from detections import (build_detection_message, decode_detections, encode_detections,
+                        format_detection_summary)
+from metrics import StreamSession, stream_stats
 from protocol import digest, transfer_id, validate_ack
 from storage import save_image, save_text
+from streaming import decode_control, encode_control, frame_id, parse_frame_id
 
 IDENTIFIER = "a" * 32 + "-000001"
 SOURCE = ROOT / "resources/Canon80D_8_8_12800_printer_14_real.jpg"
@@ -123,6 +127,92 @@ class NetworkTest(unittest.TestCase):
         for peer in ("10.10.0.4", "127.0.0.1", "239.1.2.3", "0.0.0.0", "not-an-ip"):
             with self.subTest(peer=peer), self.assertRaises(ValueError):
                 make_config("10.10.0.4", peer)
+
+
+class VideoProtocolTest(unittest.TestCase):
+    def test_throughput_metrics(self):
+        stats = stream_stats(100, 78_643_200, 10.0)
+        self.assertEqual(stats["frames"], 100)
+        self.assertEqual(stats["bytes"], 78_643_200)
+        self.assertEqual(stats["fps"], 10.0)
+        self.assertAlmostEqual(stats["mbps"], 62.915, places=2)
+        empty = stream_stats(0, 0, 0)
+        self.assertEqual(empty["fps"], 0.0)
+        self.assertEqual(empty["mbps"], 0.0)
+
+    def test_stream_session_tracks_missing_and_detections(self):
+        session = StreamSession("a" * 32)
+        session.add_frame(1, 1000, 100.0)
+        session.add_frame(2, 2000, 101.0)
+        session.add_frame(2, 2000, 101.5)
+        session.add_frame(4, 3000, 102.0)
+        session.add_detection(25.0, 2)
+        session.add_detection(15.0, 0)
+        session.expect_frames(5)
+        report = session.report(final=True)
+        self.assertTrue(report["final"])
+        self.assertEqual(report["unique_frames"], 3)
+        self.assertEqual(report["duplicates"], 1)
+        self.assertEqual(report["missing"], 2)
+        self.assertEqual(report["bytes"], 8000)
+        self.assertEqual(report["elapsed_s"], 2.0)
+        self.assertEqual(report["fps"], 1.5)
+        self.assertEqual(report["detected_frames"], 2)
+        self.assertEqual(report["frames_with_objects"], 1)
+        self.assertEqual(report["detections"], 2)
+        self.assertEqual(report["inference_ms_avg"], 20.0)
+
+    def test_frame_ids_roundtrip_and_reject_bad_values(self):
+        session = "b" * 32
+        identifier = frame_id(session, 7)
+        self.assertEqual(identifier, session + "-000007")
+        self.assertEqual(parse_frame_id(identifier), (session, 7))
+        for value in ("../x", session, session + "-abc", "", None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_frame_id(value)
+
+    def test_control_roundtrip_and_validation(self):
+        text = encode_control("end", "c" * 32, frames=12)
+        self.assertEqual(decode_control(text), {"type": "end", "session": "c" * 32, "frames": 12})
+        for bad in ("not-json", "{}", '{"type":"stop","session":"x"}', '{"type":"end"}'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                decode_control(bad)
+        with self.assertRaises(ValueError):
+            encode_control("stop", "x")
+
+    def test_detection_payload_roundtrip(self):
+        identifier = "d" * 32 + "-000001"
+        message = build_detection_message(identifier, 640, 480, [
+            {"class_id": 0, "class_name": "person", "confidence": 0.91234,
+             "bbox": [10.123, 20.0, 110.5, 220.75]},
+        ], 41.236)
+        decoded = decode_detections(encode_detections(message))
+        self.assertEqual(decoded["frame_id"], identifier)
+        self.assertEqual(decoded["width"], 640)
+        self.assertEqual(decoded["height"], 480)
+        self.assertEqual(decoded["inference_ms"], 41.24)
+        self.assertEqual(decoded["detections"][0]["class_name"], "person")
+        self.assertEqual(decoded["detections"][0]["confidence"], 0.9123)
+        self.assertEqual(decoded["detections"][0]["bbox"], [10.12, 20.0, 110.5, 220.75])
+        summary = format_detection_summary(decoded)
+        self.assertIn("person#0 0.91", summary)
+        self.assertIn("[10,20,110,221]", summary)
+
+    def test_detection_payload_validation(self):
+        identifier = "e" * 32 + "-000001"
+        empty = decode_detections(
+            '{"frame_id":"%s","width":10,"height":10,"inference_ms":1.0,"detections":[]}' % identifier)
+        self.assertIn("0 objects", format_detection_summary(empty))
+        with self.assertRaises(ValueError):
+            build_detection_message(identifier, 10, 10, [
+                {"class_id": 0, "class_name": "x", "confidence": 1.5, "bbox": [0, 0, 1, 1]}], 1.0)
+        with self.assertRaises(ValueError):
+            build_detection_message(identifier, 10, 10, [
+                {"class_id": 0, "class_name": "x", "confidence": 0.5, "bbox": [0, 0, 1]}], 1.0)
+        for bad in ("not-json", "[]", '{"frame_id":"../x"}',
+                    '{"frame_id":"%s","detections":[{"bbox":[0,0,1,1],"confidence":2}]}' % identifier):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                decode_detections(bad)
 
 
 if __name__ == "__main__":

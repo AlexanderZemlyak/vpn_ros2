@@ -6,8 +6,9 @@ services:
     build:
       context: .
       dockerfile: docker/wireguard/Dockerfile
-    cap_add: [NET_ADMIN]
-    devices: [/dev/net/tun:/dev/net/tun]
+    cap_add: [NET_ADMIN, MKNOD]
+    device_cgroup_rules:
+      - "c 10:200 rwm"
     volumes:
       - type: bind
         source: ${WG_LISTENER_CONFIG_PATH:-./wg/Client1.conf}
@@ -39,3 +40,48 @@ services:
     command: [receiver.py]
     init: true
     restart: unless-stopped
+
+  # ROS 2 demo listener over the tunnel: docker compose --profile demo up -d listener
+  listener:
+    image: wg-ros-transfer:local
+    build: .
+    profiles: [demo]
+    network_mode: service:wireguard
+    depends_on:
+      wireguard:
+        condition: service_healthy
+    environment:
+      ROS_DOMAIN_ID: ${WG_TEST_ROS_DOMAIN_ID:-42}
+    command: [ros2, run, demo_nodes_cpp, listener]
+    init: true
+    restart: unless-stopped
+
+  # Video listener + YOLO: docker compose --profile video up -d video_receiver
+  video_receiver:
+    image: wg-ros-transfer:local
+    build: .
+    profiles: [video]
+    network_mode: service:wireguard
+    depends_on:
+      wireguard:
+        condition: service_healthy
+    environment:
+      WG_PEER_IP: ${WG_SENDER_IP:-10.10.0.3}
+      ROS_DOMAIN_ID: ${WG_TEST_ROS_DOMAIN_ID:-42}
+      OUTPUT_DIR: /data/received
+      VIDEO_ENCODING: ${WG_VIDEO_ENCODING:-raw}
+      VIDEO_RELIABLE: ${WG_VIDEO_RELIABLE:-1}
+      SAVE_EVERY: ${WG_VIDEO_SAVE_EVERY:-0}
+      DETECT: ${WG_VIDEO_DETECT:-0}
+      DETECT_EVERY: ${WG_VIDEO_DETECT_EVERY:-1}
+      YOLO_MODEL: ${WG_YOLO_MODEL:-/app/models/yolov8n.pt}
+      YOLO_CONF: ${WG_YOLO_CONF:-0.25}
+      YOLO_IOU: ${WG_YOLO_IOU:-0.45}
+      STATS_INTERVAL: ${WG_VIDEO_STATS_INTERVAL:-5}
+      FINAL_DRAIN_TIMEOUT: ${WG_VIDEO_FINAL_DRAIN_TIMEOUT:-15}
+      LOG_DETECTIONS: ${WG_VIDEO_LOG_DETECTIONS:-1}
+    volumes:
+      - ./received:/data/received
+    command: [video_receiver.py]
+    init: true
+    restart: "no"

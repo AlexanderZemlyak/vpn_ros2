@@ -6,8 +6,9 @@ services:
     build:
       context: .
       dockerfile: docker/wireguard/Dockerfile
-    cap_add: [NET_ADMIN]
-    devices: [/dev/net/tun:/dev/net/tun]
+    cap_add: [NET_ADMIN, MKNOD]
+    device_cgroup_rules:
+      - "c 10:200 rwm"
     volumes:
       - type: bind
         source: ${WG_SENDER_CONFIG_PATH:-./wg/Client2.conf}
@@ -48,5 +49,57 @@ services:
         bind:
           create_host_path: false
     command: [sender.py]
+    init: true
+    restart: "no"
+
+  # ROS 2 demo nodes over the tunnel: docker compose --profile demo up -d talker
+  talker:
+    image: wg-ros-transfer:local
+    build: .
+    profiles: [demo]
+    network_mode: service:wireguard
+    depends_on:
+      wireguard:
+        condition: service_healthy
+    environment:
+      ROS_DOMAIN_ID: ${WG_TEST_ROS_DOMAIN_ID:-42}
+    command: [ros2, run, demo_nodes_cpp, talker]
+    init: true
+    restart: "no"
+
+  # Video talker: docker compose --profile video up video_sender
+  video_sender:
+    image: wg-ros-transfer:local
+    build: .
+    profiles: [video]
+    network_mode: service:wireguard
+    depends_on:
+      wireguard:
+        condition: service_healthy
+    environment:
+      WG_PEER_IP: ${WG_LISTENER_IP:-10.10.0.4}
+      ROS_DOMAIN_ID: ${WG_TEST_ROS_DOMAIN_ID:-42}
+      IMAGE_PATH: /data/resources/Canon80D_8_8_12800_printer_14_real.jpg
+      VIDEO_PATH: ${WG_VIDEO_PATH:-}
+      VIDEO_LOOP: ${WG_VIDEO_LOOP:-1}
+      VIDEO_ENCODING: ${WG_VIDEO_ENCODING:-raw}
+      VIDEO_RELIABLE: ${WG_VIDEO_RELIABLE:-1}
+      VIDEO_FPS: ${WG_VIDEO_FPS:-0}
+      FRAME_COUNT: ${WG_VIDEO_FRAMES:-100}
+      DURATION_SECONDS: ${WG_VIDEO_DURATION:-0}
+      VIDEO_WIDTH: ${WG_VIDEO_WIDTH:-0}
+      VIDEO_HEIGHT: ${WG_VIDEO_HEIGHT:-0}
+      JPEG_QUALITY: ${WG_VIDEO_JPEG_QUALITY:-80}
+      DISCOVERY_TIMEOUT: ${WG_TEST_DISCOVERY_TIMEOUT:-60}
+      FINAL_STATS_TIMEOUT: ${WG_VIDEO_FINAL_TIMEOUT:-60}
+      LOG_DETECTIONS: ${WG_VIDEO_LOG_DETECTIONS:-1}
+    volumes:
+      - type: bind
+        source: ./resources
+        target: /data/resources
+        read_only: true
+        bind:
+          create_host_path: false
+    command: [video_sender.py]
     init: true
     restart: "no"
